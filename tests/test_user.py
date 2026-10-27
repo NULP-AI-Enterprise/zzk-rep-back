@@ -7,14 +7,23 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import UserRole
+from app.models.models import Region, UserRole
 from tests.conftest import create_user, get_token_for_user
 
 
 @pytest.mark.asyncio
+async def _region_id(db: AsyncSession) -> int:
+    r = Region(name=f"Регіон-{id(db)}-{id(object())}")
+    db.add(r)
+    await db.commit()
+    await db.refresh(r)
+    return r.id
+
+
 async def test_admin_create_user(client: AsyncClient, db: AsyncSession):
     admin = await create_user(db, "admin_create@test.com", UserRole.ADMIN)
     token = get_token_for_user(admin)
+    rid = await _region_id(db)
 
     resp = await client.post(
         "/api/v1/users",
@@ -23,6 +32,7 @@ async def test_admin_create_user(client: AsyncClient, db: AsyncSession):
             "role": "DOCTOR",
             "first_name": "Іван",
             "last_name": "Петренко",
+            "region_id": rid,
         },
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -145,10 +155,11 @@ async def test_create_duplicate_email(client: AsyncClient, db: AsyncSession):
     admin = await create_user(db, "admin_dup@test.com", UserRole.ADMIN)
     await create_user(db, "dup_email@test.com", UserRole.DOCTOR)
     token = get_token_for_user(admin)
+    rid = await _region_id(db)
 
     resp = await client.post(
         "/api/v1/users",
-        json={"email": "dup_email@test.com", "role": "DOCTOR", "first_name": "A", "last_name": "B"},
+        json={"email": "dup_email@test.com", "role": "DOCTOR", "first_name": "A", "last_name": "B", "region_id": rid},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409

@@ -1,11 +1,27 @@
+import logging
+
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.security import encrypt_surname
 from app.models.models import (
     User, UserRole, Region, PatientProfile,
     PatientStatus, SexType, DisabilityGroup, DiagnosisType, HistologyStatus,
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+async def _commit_seed(db: AsyncSession) -> None:
+    """Several gunicorn workers seed at the same time: losing the race is fine, crashing is not."""
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        logger.info("Seed already applied by another worker")
 
 
 async def init_db(db: AsyncSession):
@@ -39,7 +55,7 @@ async def init_db(db: AsyncSession):
             "patronymic": "Михайлович",
             "job_position": "Розробник",
             "job_place": "Національний університет Львівська політехніка",
-            "region_id": 12
+            "region_name": "Львівська область"
         },
         {
             "email": "zormen4@gmail.com",
@@ -49,7 +65,7 @@ async def init_db(db: AsyncSession):
             "patronymic": "Сергійович",
             "job_position": "Розробник",
             "job_place": "Національний університет Львівська політехніка",
-            "region_id": 12
+            "region_name": "Львівська область"
         },
         {
             "email": "yorza@thesis-i.com",
@@ -59,9 +75,11 @@ async def init_db(db: AsyncSession):
             "patronymic": "Сергійович",
             "job_position": "Лікар",
             "job_place": "Національний університет Львівська політехніка",
-            "region_id": 12
+            "region_name": "Львівська область"
         },
     ]
+
+    lviv = (await db.execute(select(Region).where(Region.name == "Львівська область"))).scalar_one()
 
     for u in users_to_create:
         res = await db.execute(select(User).where(User.email == u["email"]))
@@ -74,12 +92,15 @@ async def init_db(db: AsyncSession):
                 patronymic=u["patronymic"],
                 job_position=u["job_position"],
                 job_place=u["job_place"],
-                region_id=u["region_id"],
+                region_id=lviv.id,
             ))
 
     await db.flush()   # ensure user IDs are available for doctor_id below
 
-    # 3. Тестовий пацієнт
+    # 3. Тестовий пацієнт (лише за явним прапорцем)
+    if not settings.SEED_DEMO_PATIENT:
+        await _commit_seed(db)
+        return
     res = await db.execute(
         select(PatientProfile).where(PatientProfile.email == "yevheniiorza@gmail.com")
     )
@@ -96,7 +117,7 @@ async def init_db(db: AsyncSession):
             surname_encrypted=encrypt_surname("Орза"),
             sex=SexType.M,
             birth_year=1995,
-            region_id=12,
+            region_id=lviv.id,
             diagnosis=DiagnosisType.UC,
             histologically_confirmed=HistologyStatus.YES,
             disability=DisabilityGroup.NONE,
@@ -104,4 +125,4 @@ async def init_db(db: AsyncSession):
             doctor_id=doctor.id if doctor else None,
         ))
 
-    await db.commit()
+    await _commit_seed(db)

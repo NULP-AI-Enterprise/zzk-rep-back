@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -34,8 +36,12 @@ app.include_router(consent.router,           prefix=PREFIX)
 
 @app.on_event("startup")
 async def startup_event():
-    async with AsyncSessionLocal() as db:
-        await init_db(db)
+    # 4 gunicorn workers seed at once; a lost race (unique violation) must not stop the worker
+    try:
+        async with AsyncSessionLocal() as db:
+            await init_db(db)
+    except Exception:
+        logging.getLogger(__name__).exception("init_db failed (another worker may have seeded concurrently)")
 
 @app.get("/health")
 async def health():

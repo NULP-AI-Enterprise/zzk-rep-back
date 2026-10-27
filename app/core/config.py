@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     FRONTEND_URL: str = "https://zzk.thesis-i.com"
+    # create the demo patient (yevheniiorza@gmail.com) on startup — off by default so a deleted demo
+    # record does not come back and does not receive reminder e-mails
+    SEED_DEMO_PATIENT: bool = False
 
     # S3 / Consent files
     S3_BUCKET: str = ""

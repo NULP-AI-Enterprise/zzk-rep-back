@@ -161,7 +161,11 @@ async def update_user(
     if not user:
         raise HTTPException(status_code=404, detail="Користувача не знайдено")
 
-    data = body.model_dump(exclude_none=True)
+    # exclude_unset: a field sent as null is an explicit "clear" (patronymic, region, job_*)
+    data = body.model_dump(exclude_unset=True)
+    for required in ("email", "role", "first_name", "last_name"):
+        if required in data and data[required] is None:
+            data.pop(required)
 
     # Only admins may change e-mail (login identity) or region (controls moderator data scope)
     # echoing the current values back (whole-object forms) is not a change
@@ -185,8 +189,21 @@ async def update_user(
         if dup.first() or dup_patient.first():
             raise HTTPException(status_code=409, detail="Email вже використовується")
 
-    if "region_id" in data:
+    if data.get("region_id") is not None:
         await _validate_region(data["region_id"], db)
+
+    if "role" in data and user.role == UserRole.DOCTOR and data["role"] != UserRole.DOCTOR:
+        has_patients = await db.execute(select(PatientProfile.id).where(PatientProfile.doctor_id == user_id).limit(1))
+        if has_patients.first():
+            raise HTTPException(
+                status_code=409,
+                detail="У лікаря є прикріплені пацієнти. Спершу відкріпіть або передайте їх іншому лікарю",
+            )
+
+    final_role = data.get("role", user.role)
+    final_region = data["region_id"] if "region_id" in data else user.region_id
+    if final_role == UserRole.MODERATOR and final_region is None:
+        raise HTTPException(status_code=422, detail="Для модератора потрібно вказати регіон")
 
     for field, value in data.items():
         setattr(user, field, value)

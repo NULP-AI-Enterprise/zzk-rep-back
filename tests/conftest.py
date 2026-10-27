@@ -2,6 +2,7 @@ import asyncio
 from typing import AsyncGenerator
 
 import pytest
+from sqlalchemy import event
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -14,6 +15,16 @@ from app.core.security import create_access_token
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 engine_test = create_async_engine(TEST_DATABASE_URL, echo=False)
+
+
+# SQLite ignores FOREIGN KEY constraints unless asked: without this ON DELETE CASCADE / RESTRICT
+# (which Postgres enforces in production) are never exercised by the tests.
+@event.listens_for(engine_test.sync_engine, "connect")
+def _enable_sqlite_fk(dbapi_conn, _record):
+    cur = dbapi_conn.cursor()
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.close()
+
 TestingSession = async_sessionmaker(engine_test, expire_on_commit=False)
 
 

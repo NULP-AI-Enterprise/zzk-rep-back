@@ -28,26 +28,62 @@ class RegionOut(BaseModel):
 
 # ── User ──────────────────────────────────────────────────────────────────────
 
+def _staff_role(v: Optional[UserRole]) -> Optional[UserRole]:
+    # PATIENT accounts are PatientProfile rows; a User with that role would be a broken login
+    if v == UserRole.PATIENT:
+        raise ValueError("Роль PATIENT для користувача не допускається")
+    return v
+
+
+def _blank_to_none(v):
+    return None if isinstance(v, str) and not v.strip() else (v.strip() if isinstance(v, str) else v)
+
+
 class UserCreate(BaseModel):
     email: EmailStr
     role: UserRole
-    first_name: str
-    last_name: str
-    patronymic: Optional[str] = None
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str = Field(min_length=1, max_length=100)
+    patronymic: Optional[str] = Field(None, max_length=100)
     region_id: Optional[int] = None
-    job_position: Optional[str] = None
-    job_place: Optional[str] = None
+    job_position: Optional[str] = Field(None, max_length=200)
+    job_place: Optional[str] = Field(None, max_length=200)
+
+    _check_role = field_validator("role")(_staff_role)
+    _strip_text = field_validator("first_name", "last_name", "patronymic", "job_position", "job_place", mode="before")(_blank_to_none)
+
+    @model_validator(mode="after")
+    def _moderator_needs_region(self) -> "UserCreate":
+        # a moderator without a region sees no patients; a doctor without one is invisible to moderators
+        if self.role in (UserRole.MODERATOR, UserRole.DOCTOR) and self.region_id is None:
+            raise ValueError("Для лікаря та модератора потрібно вказати регіон")
+        if not self.first_name or not self.last_name:
+            raise ValueError("Ім'я та прізвище обов'язкові")
+        return self
 
 
 class UserUpdate(BaseModel):
+    """Fields that are sent as null are cleared (nullable ones) — see update_user."""
     email: Optional[EmailStr] = None
     role: Optional[UserRole] = None
-    first_name: Optional[str] = None
-    last_name: Optional[str] = None
-    patronymic: Optional[str] = None
+    first_name: Optional[str] = Field(None, min_length=1, max_length=100)
+    last_name: Optional[str] = Field(None, min_length=1, max_length=100)
+    patronymic: Optional[str] = Field(None, max_length=100)
     region_id: Optional[int] = None
-    job_position: Optional[str] = None
-    job_place: Optional[str] = None
+    job_position: Optional[str] = Field(None, max_length=200)
+    job_place: Optional[str] = Field(None, max_length=200)
+
+    _check_role = field_validator("role")(_staff_role)
+    _strip_text = field_validator("patronymic", "job_position", "job_place", mode="before")(_blank_to_none)
+
+    @field_validator("first_name", "last_name", mode="before")
+    @classmethod
+    def _strip_required(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                raise ValueError("Не може бути порожнім")
+        return v
 
 
 class DoctorBrief(BaseModel):
@@ -103,9 +139,9 @@ class _PatientFieldChecks(BaseModel):
     @field_validator("weight", check_fields=False)
     @classmethod
     def _check_weight(cls, v: Optional[float]) -> Optional[float]:
-        if v is not None and not (0 < v < 500):
-            raise ValueError("Вага має бути від 0 до 500 кг")
-        return v
+        if v is not None and not (0 < round(v, 1) < 500):
+            raise ValueError("Вага має бути від 0.1 до 500 кг")
+        return None if v is None else round(v, 1)
 
     @field_validator("height", check_fields=False)
     @classmethod
@@ -162,6 +198,8 @@ class PatientCreate(_PatientFieldChecks):
 
 
 class PatientUpdate(_PatientFieldChecks):
+    """Only fields present in the request are applied; weight/height/diagnosis_year/region_id/
+    surname sent as null are cleared, the rest of the fields cannot be null."""
     surname: Optional[str] = None
     initials: Optional[str] = None
     sex: Optional[SexType] = None
@@ -190,7 +228,7 @@ class PatientListItem(BaseModel):
     status: PatientStatus
     birth_year: int
     disability: DisabilityGroup
-    doctor: Optional[UserOut] = None
+    doctor: Optional[DoctorBrief] = None  # no e-mail / job place: patients lists are seen by other doctors
     region: Optional[RegionOut] = None
     created_at: datetime
 
@@ -361,6 +399,28 @@ class ClinicalRecordCreate(BaseModel):
     surgeries: List[SurgeryCreate] = []
     treatments: List[TreatmentCreate] = []
     resistant_drugs: List[ResistantDrugCreate] = []
+
+    @field_validator("treatments")
+    @classmethod
+    def _dedupe_treatments(cls, v: List[TreatmentCreate]) -> List[TreatmentCreate]:
+        seen, out = set(), []
+        for t in v:
+            key = (t.drug, (t.other_drug_name or "").strip().lower())
+            if key not in seen:
+                seen.add(key)
+                out.append(t)
+        return out
+
+    @field_validator("resistant_drugs")
+    @classmethod
+    def _dedupe_resistant(cls, v: List[ResistantDrugCreate]) -> List[ResistantDrugCreate]:
+        # UNIQUE (record_id, drug): a second row of the same drug would be a 500
+        seen, out = set(), []
+        for r in v:
+            if r.drug not in seen:
+                seen.add(r.drug)
+                out.append(r)
+        return out
 
 
 class LabResultOut(BaseModel):

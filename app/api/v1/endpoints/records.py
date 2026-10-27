@@ -12,6 +12,7 @@ from app.models.models import (
     User, UserRole,
 )
 from app.schemas.schemas import (
+    MessageResponse,
     CdRecordCreate, CdRecordOut,
     ClinicalRecordCreate, ClinicalRecordOut,
     UcRecordCreate, UcRecordOut,
@@ -308,3 +309,35 @@ async def get_clinical(
     if not record:
         raise HTTPException(status_code=404, detail="Запис не знайдено")
     return record
+
+# ═══════════════════════════════════════════════════════════════
+# DELETE (corrections: a wrongly entered record can be removed and re-entered)
+# ═══════════════════════════════════════════════════════════════
+
+async def _delete_record(model, patient_id: int, record_id: int, current_user: User, db: AsyncSession) -> MessageResponse:
+    await _get_patient_or_403(patient_id, current_user, db)
+    result = await db.execute(select(model).where(model.id == record_id, model.patient_id == patient_id))
+    record = result.scalar_one_or_none()
+    if not record:
+        raise HTTPException(status_code=404, detail="Запис не знайдено")
+    await db.delete(record)
+    await db.commit()
+    return MessageResponse(message="Запис видалено")
+
+
+@router.delete("/cd/{record_id}", response_model=MessageResponse)
+async def delete_cd(patient_id: int, record_id: int,
+                    current_user: User = Depends(require_doctor_or_admin), db: AsyncSession = Depends(get_db)):
+    return await _delete_record(StateRecordCd, patient_id, record_id, current_user, db)
+
+
+@router.delete("/uc/{record_id}", response_model=MessageResponse)
+async def delete_uc(patient_id: int, record_id: int,
+                    current_user: User = Depends(require_doctor_or_admin), db: AsyncSession = Depends(get_db)):
+    return await _delete_record(StateRecordUc, patient_id, record_id, current_user, db)
+
+
+@router.delete("/clinical/{record_id}", response_model=MessageResponse)
+async def delete_clinical(patient_id: int, record_id: int,
+                          current_user: User = Depends(require_doctor_or_admin), db: AsyncSession = Depends(get_db)):
+    return await _delete_record(StateRecordClinical, patient_id, record_id, current_user, db)

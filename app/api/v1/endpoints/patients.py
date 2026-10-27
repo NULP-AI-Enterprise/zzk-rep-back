@@ -1,8 +1,10 @@
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,17 +12,20 @@ from sqlalchemy.orm import selectinload
 
 from app.api.v1.endpoints.auth import can_issue_login_token, send_login_link
 from app.core.deps import get_accessible_patient, get_current_user, require_any, require_doctor_or_admin
+from app.core.config import settings
 from app.core.mailer import build_link, send_action_mail
 from app.core.security import decrypt_surname, encrypt_surname
 from app.db.session import get_db
 from app.models.models import (
-    AuthToken, PatientLabResult, PatientProfile, PatientStatus, Region, User, UserRole,
+    AuthToken, ConsentFile, PatientLabResult, PatientProfile, PatientStatus, Region, User, UserRole,
 )
 from app.schemas.schemas import (
     ConfirmEmailChange, EmailChangeRequest, MessageResponse,
     PatientCreate, PatientLabResultCreate, PatientLabResultOut,
     PatientInvite, PatientListItem, PatientOut, PatientRegister, PatientStatusUpdate, PatientUpdate,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
 
@@ -45,7 +50,12 @@ def _serialize_surname(patient: PatientProfile, current_user: User) -> Optional[
         and current_user.id == patient.doctor_id
         and patient.surname_encrypted
     ):
-        return decrypt_surname(patient.surname_encrypted)
+        try:
+            return decrypt_surname(patient.surname_encrypted)
+        except Exception:
+            # key rotated / corrupt value: do not turn the whole card into a 500
+            logger.error("Не вдалося розшифрувати прізвище пацієнта %s", patient.id)
+            return None
     return None
 
 
@@ -148,6 +158,7 @@ async def register_patient(
             histologically_confirmed=body.histologically_confirmed,
             diagnosis_year=body.diagnosis_year,
             status=PatientStatus.PENDING,
+            consent_given_at=datetime.now(timezone.utc),
         )
         db.add(patient)
         try:
@@ -188,7 +199,8 @@ async def invite_patient(
     if await _email_taken(email, db):
         raise HTTPException(status_code=409, detail="Цей email вже зареєстрований у реєстрі")
 
-    background_tasks.add_task(
+    # sent synchronously: staff must know if the invitation did not go out
+    sent = await run_in_threadpool(
         send_action_mail,
         email,
         "ЗЗК Реєстр — запрошення до реєстрації",
@@ -196,6 +208,8 @@ async def invite_patient(
         "Зареєструватися",
         build_link("/register", email=email),
     )
+    if not sent:
+        raise HTTPException(status_code=502, detail="Не вдалося надіслати лист. Перевірте адресу або спробуйте пізніше")
     return MessageResponse(message="Запрошення надіслано")
 
 
@@ -379,7 +393,10 @@ async def update_patient(
     if current_user.role == UserRole.DOCTOR and patient.doctor_id != current_user.id:
         raise HTTPException(status_code=403, detail="Доступ заборонено")
 
-    data = body.model_dump(exclude_none=True)
+    # exclude_unset: null for weight/height/diagnosis_year/region_id/surname means "clear"
+    data = body.model_dump(exclude_unset=True)
+    nullable = {"weight", "height", "diagnosis_year", "region_id", "surname"}
+    data = {k: v for k, v in data.items() if v is not None or k in nullable}
 
     # echoing the current value back is harmless; only a real change is restricted
     if "email" in data and data["email"].strip().lower() == patient.email.lower():
@@ -396,17 +413,28 @@ async def update_patient(
         data["email"] = data["email"].strip().lower()
         if data["email"] != patient.email.lower() and await _email_taken(data["email"], db, patient_id):
             raise HTTPException(status_code=409, detail="Email вже використовується")
+        # a pending self-service change must not later overwrite the address the admin just set
+        patient.pending_email = None
+        await db.execute(
+            update(AuthToken)
+            .where(AuthToken.patient_id == patient_id, AuthToken.purpose == "email_change", AuthToken.used_at.is_(None))
+            .values(used_at=datetime.now(timezone.utc))
+        )
 
     if "doctor_id" in data:
         if current_user.role != UserRole.ADMIN:
             raise HTTPException(status_code=403, detail="Змінити лікаря може лише адміністратор")
         await _validate_doctor_id(data["doctor_id"], db)
+        # handing a pool patient to a doctor attaches them (otherwise: doctor set, status still PENDING)
+        if patient.status != PatientStatus.ATTACHED:
+            patient.status = PatientStatus.ATTACHED
 
-    if "region_id" in data:
+    if data.get("region_id") is not None:
         await _validate_region_id(data["region_id"], db)
 
     if "surname" in data:
-        patient.surname_encrypted = encrypt_surname(data.pop("surname"))
+        surname = data.pop("surname")
+        patient.surname_encrypted = encrypt_surname(surname) if surname else None
 
     for field, value in data.items():
         setattr(patient, field, value)
@@ -586,6 +614,30 @@ async def add_patient_lab_result(
     )
 
 
+@router.delete("/{patient_id}/lab-results/{lab_id}", response_model=MessageResponse)
+async def delete_patient_lab_result(
+    patient_id: int,
+    lab_id: int,
+    current_user: User | PatientProfile = Depends(require_any),
+    db: AsyncSession = Depends(get_db),
+):
+    """Doctor/admin can remove any entered result; a patient only the ones they entered themselves."""
+    await get_accessible_patient(patient_id, current_user, db)
+    row = (await db.execute(
+        select(PatientLabResult).where(PatientLabResult.id == lab_id, PatientLabResult.patient_id == patient_id)
+    )).scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="Результат не знайдено")
+    if isinstance(current_user, PatientProfile):
+        if row.added_by_role != "PATIENT":
+            raise HTTPException(status_code=403, detail="Результат додав лікар — видалити його може лише лікар")
+    elif current_user.role == UserRole.MODERATOR:
+        raise HTTPException(status_code=403, detail="Доступ заборонено")
+    await db.delete(row)
+    await db.commit()
+    return MessageResponse(message="Результат видалено")
+
+
 @router.post("/{patient_id}/request-email-change", response_model=MessageResponse)
 async def request_email_change(
     patient_id: int,
@@ -622,7 +674,7 @@ async def request_email_change(
     patient.pending_email = new_email
     await db.commit()
 
-    background_tasks.add_task(
+    sent = await run_in_threadpool(
         send_action_mail,
         new_email,
         "ЗЗК Реєстр — підтвердження зміни Email",
@@ -631,8 +683,25 @@ async def request_email_change(
         build_link("/auth/confirm-email", token_value),
         "24 години",
     )
+    if not sent:
+        raise HTTPException(status_code=502, detail="Не вдалося надіслати лист на новий email. Спробуйте ще раз")
 
     return MessageResponse(message="Листа з підтвердженням надіслано на новий email")
+
+
+def _delete_s3_objects(keys: list[str]) -> None:
+    """Best effort: a failed S3 cleanup must not undo the (already committed) patient deletion."""
+    try:
+        import boto3
+        client = boto3.client(
+            "s3", region_name=settings.S3_REGION,
+            aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+        )
+        for key in keys:
+            client.delete_object(Bucket=settings.S3_BUCKET, Key=key)
+    except Exception:
+        logger.exception("Не вдалося видалити consent-файли з S3: %s", keys)
 
 
 @router.delete("/{patient_id}", response_model=MessageResponse)
@@ -651,6 +720,19 @@ async def delete_patient(
     if current_user.role == UserRole.DOCTOR and patient.doctor_id != current_user.id:
         raise HTTPException(status_code=403, detail="Доступ заборонено")
 
+    consent_keys = [
+        row[0] for row in (await db.execute(
+            select(ConsentFile.s3_key).where(ConsentFile.patient_id == patient_id)
+        )).all()
+    ]
+
     await db.delete(patient)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Пацієнта не вдалося видалити через пов'язані дані")
+
+    if consent_keys and settings.S3_BUCKET:
+        await run_in_threadpool(_delete_s3_objects, consent_keys)
     return MessageResponse(message="Пацієнта видалено")

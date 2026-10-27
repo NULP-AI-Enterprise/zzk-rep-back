@@ -4,7 +4,7 @@ from sqlalchemy import (
     Enum, ForeignKey, Integer, LargeBinary, Numeric,
     SmallInteger, String, Text, UniqueConstraint, func,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import backref, relationship
 from app.db.session import Base
 
 
@@ -140,9 +140,11 @@ class AuthToken(Base):
     used_at = Column(DateTime(timezone=True), nullable=True)
     purpose = Column(String(20), nullable=False, default='login')
 
-    user = relationship("User", backref="auth_tokens")
+    # cascade delete: removing a user/patient must remove their tokens (the DB FK is ON DELETE CASCADE;
+    # without this the ORM would try to NULL the column and leave orphan rows)
+    user = relationship("User", backref=backref("auth_tokens", cascade="all, delete", passive_deletes=True))
 
-    patient = relationship("PatientProfile", backref="auth_tokens")
+    patient = relationship("PatientProfile", backref=backref("auth_tokens", cascade="all, delete", passive_deletes=True))
 
 
 # ── Patient ───────────────────────────────────────────────────────────────────
@@ -160,6 +162,7 @@ class PatientProfile(Base):
     region_id = Column(Integer, ForeignKey("regions.id", ondelete="SET NULL"))
     email = Column(String(255), nullable=False, unique=True)
     pending_email = Column(String(255), nullable=True)
+    consent_given_at = Column(DateTime(timezone=True), nullable=True)  # set on self-registration
     birth_year = Column(SmallInteger, nullable=False)
     weight = Column(Numeric(5, 1))
     height = Column(SmallInteger)
@@ -403,5 +406,8 @@ class ConsentFile(Base):
     original_filename = Column(String(255))
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
-    patient = relationship("PatientProfile", backref="consent_files")
+    patient = relationship(
+        "PatientProfile",
+        backref=backref("consent_files", cascade="all, delete", passive_deletes=True),
+    )
     uploader = relationship("User")

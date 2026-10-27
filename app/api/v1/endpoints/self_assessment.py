@@ -8,7 +8,7 @@ from app.db.session import get_db
 from app.models.models import (
     AssessmentType, PatientProfile, UserRole, PatientSelfAssessment, User,
 )
-from app.schemas.schemas import SelfAssessmentCreate, SelfAssessmentOut
+from app.schemas.schemas import MessageResponse, SelfAssessmentCreate, SelfAssessmentOut
 
 router = APIRouter(tags=["Self Assessments"])
 
@@ -91,3 +91,25 @@ async def latest_self_assessment(
     if not assessment:
         raise HTTPException(status_code=404, detail="Самооцінок немає")
     return assessment
+
+
+@router.delete("/patients/{patient_id}/self-assessments/{assessment_id}", response_model=MessageResponse)
+async def delete_self_assessment(
+        patient_id: int, assessment_id: int,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+):
+    """A doctor/admin can remove a wrong assessment; a patient cannot rewrite their own history."""
+    if isinstance(current_user, PatientProfile) or current_user.role == UserRole.MODERATOR:
+        raise HTTPException(status_code=403, detail="Доступ заборонено")
+    await _get_patient_accessible(patient_id, current_user, db)
+    result = await db.execute(
+        select(PatientSelfAssessment).where(
+            PatientSelfAssessment.id == assessment_id, PatientSelfAssessment.patient_id == patient_id)
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="Самооцінку не знайдено")
+    await db.delete(row)
+    await db.commit()
+    return MessageResponse(message="Самооцінку видалено")
