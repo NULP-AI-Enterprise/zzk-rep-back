@@ -33,7 +33,7 @@ async def test_create_patient_by_doctor(client: AsyncClient, db: AsyncSession):
     data = resp.json()
     assert data["initials"] == "ТТ"
     assert data["diagnosis"] == "CD"
-    assert data["status"] == "PENDING"
+    assert data["status"] == "ATTACHED"
     assert data["surname"] == "Тестовий"
 
 
@@ -127,15 +127,7 @@ async def test_update_patient_status(client: AsyncClient, db: AsyncSession):
         headers={"Authorization": f"Bearer {token}"},
     )
     patient_id = create_resp.json()["id"]
-    assert create_resp.json()["status"] == "PENDING"
-
-    resp = await client.patch(
-        f"/api/v1/patients/{patient_id}/status",
-        json={"status": "ATTACHED"},
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    assert resp.status_code == 200
-    assert resp.json()["status"] == "ATTACHED"
+    assert create_resp.json()["status"] == "ATTACHED"
 
     resp = await client.patch(
         f"/api/v1/patients/{patient_id}/status",
@@ -144,6 +136,14 @@ async def test_update_patient_status(client: AsyncClient, db: AsyncSession):
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "DETACHED"
+
+    resp = await client.patch(
+        f"/api/v1/patients/{patient_id}/status",
+        json={"status": "ATTACHED"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ATTACHED"
 
 
 @pytest.mark.asyncio
@@ -158,16 +158,6 @@ async def test_list_by_status_filters(client: AsyncClient, db: AsyncSession):
     )
     patient_id = create_resp.json()["id"]
 
-    resp = await client.get("/api/v1/patients/pending", headers={"Authorization": f"Bearer {token}"})
-    assert resp.status_code == 200
-    ids = [p["id"] for p in resp.json()]
-    assert patient_id in ids
-
-    await client.patch(
-        f"/api/v1/patients/{patient_id}/status",
-        json={"status": "ATTACHED"},
-        headers={"Authorization": f"Bearer {token}"},
-    )
     resp = await client.get("/api/v1/patients/attached", headers={"Authorization": f"Bearer {token}"})
     ids = [p["id"] for p in resp.json()]
     assert patient_id in ids

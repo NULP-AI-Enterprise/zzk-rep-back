@@ -319,6 +319,8 @@ async def create_patient(
         diagnosis=body.diagnosis,
         histologically_confirmed=body.histologically_confirmed,
         diagnosis_year=body.diagnosis_year,
+        # a patient created straight for a doctor needs no extra "confirm" step
+        status=PatientStatus.ATTACHED if doctor_id is not None else PatientStatus.PENDING,
     )
     db.add(patient)
 
