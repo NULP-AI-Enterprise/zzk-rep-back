@@ -1,4 +1,5 @@
 import logging
+from typing import Optional
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -10,12 +11,12 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
-def build_link(path: str, token: str, **extra: str) -> str:
-    """Frontend URL with a URL-encoded token (and optional extra query params)."""
-    query = f"token={quote(token, safe='')}"
-    for key, value in extra.items():
-        query += f"&{key}={quote(value, safe='')}"
-    return f"{settings.FRONTEND_URL.rstrip('/')}{path}?{query}"
+def build_link(path: str, token: Optional[str] = None, **extra: str) -> str:
+    """Frontend URL with an optional URL-encoded token and extra query params."""
+    params = ([("token", token)] if token else []) + list(extra.items())
+    query = "&".join(f"{k}={quote(v, safe='')}" for k, v in params)
+    base = f"{settings.FRONTEND_URL.rstrip('/')}{path}"
+    return f"{base}?{query}" if query else base
 
 
 def send_mail(to: str, subject: str, plain: str, html: str | None = None) -> bool:
@@ -47,15 +48,18 @@ def send_action_mail(
     intro: str,
     button_label: str,
     link: str,
-    valid_for: str,
+    valid_for: Optional[str] = None,
 ) -> bool:
     """Standard 'press the button' e-mail (plain + HTML) used for all one-time links."""
     # the plain-text part has no button
     plain_intro = intro.replace("натисніть кнопку нижче", "скористайтеся посиланням нижче")
     plain = (
         f"Доброго дня!\n\n{plain_intro}\n\n"
-        f"{link}\n\n"
-        f"Посилання дійсне {valid_for}."
+        f"{link}"
+        + (f"\n\nПосилання дійсне {valid_for}." if valid_for else "")
+    )
+    validity_html = (
+        f'<p style="margin:12px 0 0 0;">Посилання дійсне {escape(valid_for)}.</p>' if valid_for else ""
     )
     html = f"""\
 <!DOCTYPE html>
@@ -83,7 +87,7 @@ def send_action_mail(
         <tr><td style="color:#888;font-size:13px;line-height:1.5;border-top:1px solid #eee;padding-top:20px;">
           <p style="margin:0 0 8px 0;">Якщо кнопка не працює, скопіюйте це посилання у браузер:</p>
           <p style="margin:0;word-break:break-all;color:#4F46E5;">{escape(link)}</p>
-          <p style="margin:12px 0 0 0;">Посилання дійсне {escape(valid_for)}.</p>
+          {validity_html}
         </td></tr>
       </table>
     </td></tr>

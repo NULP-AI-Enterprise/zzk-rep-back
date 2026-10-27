@@ -264,3 +264,19 @@ async def test_moderator_cannot_attach_to_foreign_region_doctor(client: AsyncCli
     assert bad.status_code == 403
     ok = await client.patch(f"/api/v1/patients/{p.id}/status", headers=h, json={"status": "ATTACHED", "doctor_id": own.id})
     assert ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_staff_can_invite_patient_by_email(client: AsyncClient, db: AsyncSession, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.api.v1.endpoints.patients.send_action_mail", lambda *a, **k: sent.append(a) or True)
+    doc = await create_user(db, "inviter@test.com", UserRole.DOCTOR)
+    p = await _patient(db, "already@test.com")
+    h = {"Authorization": f"Bearer {get_token_for_user(doc)}"}
+    ok = await client.post("/api/v1/patients/invite", headers=h, json={"email": "New.Person@Test.com"})
+    assert ok.status_code == 200
+    assert sent and sent[0][0] == "new.person@test.com"
+    assert sent[0][4].endswith("/register?email=new.person%40test.com")
+    assert (await client.post("/api/v1/patients/invite", headers=h, json={"email": p.email})).status_code == 409
+    hp = {"Authorization": f"Bearer {get_token_for_patient(p)}"}
+    assert (await client.post("/api/v1/patients/invite", headers=hp, json={"email": "x@test.com"})).status_code == 403

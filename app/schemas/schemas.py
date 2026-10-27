@@ -523,6 +523,10 @@ class PatientLabResultOut(BaseModel):
 
 # ── Email Change ──────────────────────────────────────────────────────────────
 
+class PatientInvite(BaseModel):
+    email: EmailStr
+
+
 class EmailChangeRequest(BaseModel):
     new_email: EmailStr
 

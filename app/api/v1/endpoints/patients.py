@@ -19,7 +19,7 @@ from app.models.models import (
 from app.schemas.schemas import (
     ConfirmEmailChange, EmailChangeRequest, MessageResponse,
     PatientCreate, PatientLabResultCreate, PatientLabResultOut,
-    PatientListItem, PatientOut, PatientRegister, PatientStatusUpdate, PatientUpdate,
+    PatientInvite, PatientListItem, PatientOut, PatientRegister, PatientStatusUpdate, PatientUpdate,
 )
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
@@ -171,6 +171,32 @@ async def register_patient(
     else:
         await db.commit()
     return generic
+
+
+@router.post("/invite", response_model=MessageResponse)
+async def invite_patient(
+    body: PatientInvite,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Staff sends a patient the self-registration link by e-mail."""
+    if not isinstance(current_user, User) or current_user.role == UserRole.PATIENT:
+        raise HTTPException(status_code=403, detail="Доступ заборонено")
+
+    email = body.email.strip().lower()
+    if await _email_taken(email, db):
+        raise HTTPException(status_code=409, detail="Цей email вже зареєстрований у реєстрі")
+
+    background_tasks.add_task(
+        send_action_mail,
+        email,
+        "ЗЗК Реєстр — запрошення до реєстрації",
+        "Вас запрошують зареєструватися в ЗЗК Реєстрі пацієнтів із запальними захворюваннями кишківника.",
+        "Зареєструватися",
+        build_link("/register", email=email),
+    )
+    return MessageResponse(message="Запрошення надіслано")
 
 
 @router.get("", response_model=list[PatientListItem])
