@@ -368,7 +368,7 @@ async def test_clinical_record_round_trip_and_duplicates(client: AsyncClient, db
     body = {
         "strictures": True, "penetrations_fistulas": False, "fecal_incontinence": "1-4",
         "infectious_complications": "ангіна", "abdominal_surgeries": True,
-        "steroid_dependence": False, "steroid_resistance": True, "advanced_therapy_resistance": False,
+        "steroid_dependence": False, "steroid_resistance": True, "advanced_therapy_resistance": True,
         "smoking_status": "FORMER", "side_effects": "нудота", "resistant_drugs_other": "x",
         "lab_results": [{"lab_type": "CRP", "value": 0, "result_date": "2026-01-02"},
                         {"lab_type": "CALPROTECTIN", "value": 123.45, "result_date": "2026-01-03"}],
